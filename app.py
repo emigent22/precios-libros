@@ -1,0 +1,166 @@
+import json
+import re
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+from urllib.parse import urljoin, urlparse
+
+import requests
+from bs4 import BeautifulSoup
+from flask import Flask, jsonify, render_template
+
+app = Flask(__name__)
+
+HEADERS = {"User-Agent": "Mozilla/5.0 (Linux; Android 13) Chrome/120 Mobile Safari/537.36",
+           "Accept-Language": "es-AR,es;q=0.9"}
+
+# DIRECCIONES DE BUSQUEDA de cada sitio.
+# {isbn} se reemplaza por los 13 numeros.
+BUSQUEDAS = {
+    "Casassa y Lorenzo": "https://www.casassaylorenzo.com/resultados.aspx?c={isbn}&por=pal",
+    "Cúspide": "https://cuspide.com/?s={isbn}&post_type=product",
+    "Yenny / El Ateneo": "https://www.yenny-elateneo.com/search/?q={isbn}",
+}
+
+
+def numero(valor):
+    """Convierte 41999.00, '41999.00' o '$ 41.999,00' en 41999.0"""
+    t = re.sub(r"[^\d,.]", "", str(valor))
+    if "," in t:
+        t = t.replace(".", "").replace(",", ".")
+    elif re.fullmatch(r"\d{1,3}(\.\d{3})+", t):
+        t = t.replace(".", "")
+    try:
+        n = float(t)
+    except ValueError:
+        return None
+    return n if n > 0 else None
+
+
+def bajar(url):
+    r = requests.get(url, headers=HEADERS, timeout=12)
+    if r.status_code != 404:
+        r.raise_for_status()
+    return r.text
+
+
+def ofertas_de(nodo):
+    """Recorre los datos estructurados buscando 'offers'."""
+    if isinstance(nodo, list):
+        for x in nodo:
+            yield from ofertas_de(x)
+    elif isinstance(nodo, dict):
+        o = nodo.get("offers")
+        if o:
+            yield from (o if isinstance(o, list) else [o])
+        for x in nodo.get("@graph", []):
+            yield from ofertas_de(x)
+
+
+def leer_producto(html):
+    """Devuelve (precio, hay_stock) de la pagina de UN libro."""
+    soup = BeautifulSoup(html, "html.parser")
+    agotado = "no está disponible actualmente" in html.lower()
+    for tag in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(tag.string or "")
+        except ValueError:
+            continue
+        for o in ofertas_de(data):
+            spec = o.get("priceSpecification") or {}
+            if isinstance(spec, list):
+                spec = spec[0] if spec else {}
+            precio = numero(o.get("price") or o.get("lowPrice") or spec.get("price"))
+            if precio:
+                return precio, not agotado and "OutOfStock" not in str(o.get("availability"))
+    meta = soup.find("meta", property="product:price:amount")
+    if meta:
+        return numero(meta.get("content")), not agotado
+    casassa = re.search(r"\$AR(?:\s|&nbsp;|<[^>]+>)*([\d.]+,\d{2})", html)
+    if casassa:
+        return numero(casassa.group(1)), not agotado
+    return None, not agotado
+
+
+def buscar_generico(plantilla, isbn):
+    """Busca el ISBN. Solo acepta paginas donde figure ese mismo ISBN."""
+    url = plantilla.format(isbn=isbn)
+    html = bajar(url)
+    soup = BeautifulSoup(html, "html.parser")
+    dominio = urlparse(url).netloc
+    links = []
+    for a in soup.find_all("a", href=True):
+        destino = urljoin(url, a["href"])
+        ruta = urlparse(destino).path.lower()
+        es_libro = any(p in ruta for p in ("/producto", "/productos/", "/libro", "/papel/")) or isbn in ruta
+        if urlparse(destino).netloc == dominio and es_libro and destino not in links:
+            links.append(destino)
+    # Primero la propia pagina (si la busqueda va directo al libro), despues los resultados
+    precio, stock = leer_producto(html)
+    if isbn in html and precio and len(links) == 0:
+        return precio, stock, url
+    links.sort(key=lambda x: isbn not in x)
+    for link in links[:4]:
+        pagina = bajar(link)
+        if isbn in pagina:
+            precio, stock = leer_producto(pagina)
+            return precio, stock, link
+    if isbn in html and precio:
+        return precio, stock, url
+    return None, False, url
+
+
+def buscar_sbs(isbn):
+    """SBS usa la plataforma VTEX, que suele tener un buscador que devuelve datos."""
+    base = "https://www.sbs.com.ar/api/catalog_system/pub/products/search"
+    for termino in (isbn, isbn[3:]):
+        r = requests.get(base, params={"ft": termino}, headers=HEADERS, timeout=12)
+        r.raise_for_status()
+        for prod in r.json():
+            texto = json.dumps(prod)
+            if isbn in texto or isbn[3:] in texto:
+                oferta = prod["items"][0]["sellers"][0]["commertialOffer"]
+                stock = oferta.get("AvailableQuantity", 0) > 0
+                return numero(oferta.get("Price")), stock, prod.get("link")
+    return None, False, None
+
+
+def consultar(nombre, isbn):
+    res = {"sitio": nombre, "precio": None, "url": None}
+    try:
+        if nombre == "SBS":
+            precio, stock, url = buscar_sbs(isbn)
+        else:
+            precio, stock, url = buscar_generico(BUSQUEDAS[nombre], isbn)
+    except Exception as e:
+        print(nombre, repr(e))
+        return {**res, "estado": "no se pudo consultar"}
+    res.update(url=url)
+    if precio and stock:
+        return {**res, "precio": precio, "estado": "ok"}
+    if url and not stock and (precio or nombre == "SBS"):
+        return {**res, "estado": "sin stock"}
+    return {**res, "estado": "no encontrado"}
+
+
+@app.route("/")
+def inicio():
+    return render_template("index.html")
+
+
+@app.route("/precios/<isbn>")
+def precios(isbn):
+    if not re.fullmatch(r"97[89]\d{10}", isbn):
+        return jsonify({"error": "El ISBN debe tener 13 números y empezar con 978 o 979"}), 400
+    nombres = ["SBS", *BUSQUEDAS]
+    with ThreadPoolExecutor(max_workers=len(nombres)) as ex:
+        todos = list(ex.map(lambda n: consultar(n, isbn), nombres))
+    con_precio = sorted((r for r in todos if r["estado"] == "ok"), key=lambda r: r["precio"])
+    for r in con_precio:
+        r["diferencia"] = round(r["precio"] - con_precio[0]["precio"], 2)
+    hora = datetime.now(timezone(timedelta(hours=-3))).strftime("%d/%m/%Y %H:%M")
+    return jsonify({"isbn": isbn, "consultado": hora, "precios": con_precio,
+                    "otros": [r for r in todos if r["estado"] != "ok"]})
+
+
+if __name__ == "__main__":
+    app.run(host="0.0.0.0", port=5000)
