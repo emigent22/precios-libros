@@ -5,6 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urljoin, urlparse
 
+import openpyxl
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, jsonify, render_template
@@ -183,6 +184,65 @@ def consultar_artemisa(isbn):
     return resultados
 
 
+# Ediciones Libertador: se lee la lista ORIGINAL (sin aumento) y se aumenta aca.
+# Para actualizar precios, reemplazar libertador.xlsx y reiniciar la app.
+AUMENTO = 440  # por ciento: $2000 pasa a $10800
+
+
+def aumentar(precio):
+    return round(precio * (100 + AUMENTO) / 100, 2)
+
+
+def a_isbn13(valor):
+    """Quita guiones y convierte los ISBN de 10 a 13 cifras. None si no es un ISBN."""
+    t = re.sub(r"[^0-9X]", "", str(valor).upper())
+    if re.fullmatch(r"97[89]\d{10}", t):
+        return t
+    if re.fullmatch(r"\d{9}[\dX]", t):
+        base = "978" + t[:9]
+        suma = sum(int(c) * (3 if i % 2 else 1) for i, c in enumerate(base))
+        return base + str(-suma % 10)
+    return None
+
+
+def leer_libertador():
+    ruta = os.path.join(os.path.dirname(os.path.abspath(__file__)), "libertador.xlsx")
+    libros, promo = {}, None
+    for fila in openpyxl.load_workbook(ruta, data_only=True)["Hoja1"].iter_rows(values_only=True):
+        codigo, titulo, precio = fila[0], fila[1], fila[3]
+        # Frases "Llevando de todas... $1000": valen para los libros sin precio que siguen
+        if isinstance(titulo, str) and "$" in titulo:
+            promo = re.sub(r"\$\s*(\d+)", lambda m: f"${aumentar(int(m[1])):.0f}", titulo)
+            continue
+        isbn = a_isbn13(codigo)
+        if not isbn:
+            promo = None  # un titulo de seccion termina la promo
+            continue
+        libro = {"titulo": str(titulo).strip(), "precio": None, "promo": None}
+        if isinstance(precio, (int, float)) and precio > 0:
+            libro["precio"] = aumentar(precio)
+            promo = None
+        else:
+            libro["promo"] = promo
+        libros.setdefault(isbn, []).append(libro)
+    return libros
+
+
+LIBERTADOR = leer_libertador()
+
+
+def consultar_libertador(isbn):
+    resultados = []
+    for libro in LIBERTADOR.get(isbn, []):
+        res = {"sitio": f"Ediciones Libertador: {libro['titulo']}",
+               "precio": libro["precio"], "url": None, "estado": "ok"}
+        if not libro["precio"]:
+            res["estado"] = libro["promo"] or "sin precio en la lista"
+        resultados.append(res)
+    return resultados or [{"sitio": "Ediciones Libertador", "precio": None,
+                           "url": None, "estado": "no está en la lista"}]
+
+
 @app.route("/")
 def inicio():
     return render_template("index.html")
@@ -195,7 +255,7 @@ def precios(isbn):
     nombres = ["SBS", *BUSQUEDAS]
     with ThreadPoolExecutor(max_workers=len(nombres) + 1) as ex:
         artemisa = ex.submit(consultar_artemisa, isbn)
-        todos = list(ex.map(lambda n: consultar(n, isbn), nombres)) + artemisa.result()
+        todos = list(ex.map(lambda n: consultar(n, isbn), nombres)) + artemisa.result() + consultar_libertador(isbn)
     con_precio = sorted((r for r in todos if r["estado"] == "ok"), key=lambda r: r["precio"])
     for r in con_precio:
         r["diferencia"] = round(r["precio"] - con_precio[0]["precio"], 2)
