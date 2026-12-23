@@ -243,6 +243,11 @@ def consultar_libertador(isbn):
                            "url": None, "estado": "no está en la lista"}]
 
 
+@app.route("/sw.js")
+def service_worker():
+    return app.send_static_file("sw.js")
+
+
 @app.route("/")
 def inicio():
     return render_template("index.html")

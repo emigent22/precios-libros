@@ -4,15 +4,35 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Precios por ISBN</title>
+<meta name="theme-color" content="#262624">
+<link rel="manifest" href="/static/manifest.json">
+<link rel="apple-touch-icon" href="/static/icono-180.png">
+<link rel="icon" href="/static/icono-192.png">
+<meta name="apple-mobile-web-app-title" content="Precios">
 <style>
-body{font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:16px}
-button,input{font-size:18px;padding:12px;width:100%;box-sizing:border-box;margin:6px 0}
-.item{border:1px solid #ccc;border-radius:8px;padding:12px;margin:8px 0}
-.barato{border:3px solid green}
+:root{color-scheme:dark;--fondo:#262624;--caja:#30302e;--borde:#45443f;--texto:#f0eee6;--suave:#b0aea5;--acento:#d97757}
+*{box-sizing:border-box}
+body{font-family:system-ui,sans-serif;background:var(--fondo);color:var(--texto);max-width:480px;margin:auto;padding:20px 16px}
+h2{margin:4px 0 16px;text-align:center}
+button,input{font:inherit;font-size:18px;padding:14px;width:100%;margin:6px 0;border-radius:12px;border:1px solid var(--borde);background:var(--caja);color:var(--texto)}
+button{cursor:pointer;font-weight:600}
+#btn,#instalarSi{background:var(--acento);border-color:var(--acento);color:#1f1e1d}
+input:focus,button:focus-visible{outline:2px solid var(--acento)}
+#lector{border-radius:12px;overflow:hidden}
+.item,#instalar{background:var(--caja);border:1px solid var(--borde);border-radius:12px;padding:14px;margin:10px 0;line-height:1.5}
+.barato{border:2px solid #7fb069}
+a{color:var(--acento)}
+[hidden]{display:none}
 </style>
 </head>
 <body>
 <h2>Precios por ISBN</h2>
+<div id="instalar" hidden>
+  <strong>Instalá la app en tu celular</strong>
+  <div id="instalarTexto"></div>
+  <button id="instalarSi" hidden>Instalar</button>
+  <button id="instalarNo">Ahora no</button>
+</div>
 <button id="btn">Escanear con la cámara</button>
 <div id="lector"></div>
 <input id="isbn" inputmode="numeric" placeholder="o escribí el ISBN">
@@ -61,6 +81,34 @@ $("btn").onclick = async () => {
     });
   }catch(e){ lector = null; $("res").textContent = "No pude abrir la cámara: " + e; }
 };
+
+// Invitacion a instalar: se muestra solo en la primera visita
+if("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
+let pedido = null;
+window.addEventListener("beforeinstallprompt", e => {   // Android
+  e.preventDefault(); pedido = e;
+  $("instalarSi").hidden = false;
+  $("instalarTexto").textContent = "Queda como un acceso directo en tu pantalla de inicio.";
+});
+window.addEventListener("appinstalled", () => $("instalar").hidden = true);
+$("instalarSi").onclick = async () => {
+  if(!pedido) return;
+  pedido.prompt(); await pedido.userChoice;
+  pedido = null; $("instalar").hidden = true;
+};
+$("instalarNo").onclick = () => $("instalar").hidden = true;
+
+(function(){
+  const instalada = matchMedia("(display-mode: standalone)").matches || navigator.standalone;
+  const celular = /android|iphone|ipad|ipod/i.test(navigator.userAgent);
+  let visto = false;
+  try{ visto = localStorage.getItem("instalarVisto"); localStorage.setItem("instalarVisto", "1"); }catch(e){}
+  if(instalada || visto || !celular) return;
+  $("instalarTexto").textContent = /android/i.test(navigator.userAgent)
+    ? "Abrí el menú ⋮ del navegador y tocá «Agregar a la pantalla principal» o «Instalar app»."
+    : "En Safari, tocá el botón Compartir y después «Agregar a inicio».";
+  $("instalar").hidden = false;
+})();
 </script>
 </body>
 </html>
