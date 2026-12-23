@@ -125,7 +125,8 @@ def buscar_sbs(isbn):
 
 
 def consultar(nombre, isbn):
-    res = {"sitio": nombre, "precio": None, "url": None}
+    directo = BUSQUEDAS.get(nombre, "").format(isbn=isbn) or None
+    res = {"sitio": nombre, "precio": None, "url": directo}
     try:
         if nombre == "SBS":
             precio, stock, url = buscar_sbs(isbn)
