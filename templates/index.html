@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Precios por ISBN</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:16px}
+button,input{font-size:18px;padding:12px;width:100%;box-sizing:border-box;margin:6px 0}
+.item{border:1px solid #ccc;border-radius:8px;padding:12px;margin:8px 0}
+.barato{border:3px solid green}
+</style>
+</head>
+<body>
+<h2>Precios por ISBN</h2>
+<button id="btn">Escanear con la cámara</button>
+<div id="lector"></div>
+<input id="isbn" inputmode="numeric" placeholder="o escribí el ISBN">
+<button id="buscar">Buscar</button>
+<div id="res"></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const pesos = n => n.toLocaleString("es-AR", {style:"currency", currency:"ARS"});
+let lector = null;
+
+function caja(clase, lineas, url){
+  const d = document.createElement("div");
+  d.className = "item " + clase;
+  lineas.forEach(t => { const p = document.createElement("div"); p.textContent = t; d.appendChild(p); });
+  if(url){ const a = document.createElement("a"); a.href = url; a.target = "_blank"; a.textContent = "Ver en el sitio"; d.appendChild(a); }
+  $("res").appendChild(d);
+}
+
+async function buscar(isbn){
+  $("res").textContent = "Buscando " + isbn + "...";
+  try{
+    const r = await fetch("/precios/" + encodeURIComponent(isbn));
+    const data = await r.json();
+    $("res").textContent = "";
+    if(data.error){ $("res").textContent = data.error; return; }
+    caja("", ["ISBN " + data.isbn, "Consultado: " + data.consultado]);
+    data.precios.forEach((p, i) => caja(i === 0 ? "barato" : "",
+      [p.sitio, pesos(p.precio), p.diferencia ? "+ " + pesos(p.diferencia) : "El más barato"], p.url));
+    data.otros.forEach(p => caja("", [p.sitio + ": " + p.estado], p.url));
+  }catch(e){ $("res").textContent = "No hubo respuesta. Probá de nuevo."; }
+}
+
+$("buscar").onclick = () => buscar($("isbn").value.replace(/\D/g, ""));
+
+$("btn").onclick = async () => {
+  if(lector) return;
+  try{
+    lector = new Html5Qrcode("lector", {formatsToSupport:[Html5QrcodeSupportedFormats.EAN_13]});
+    await lector.start({facingMode:"environment"}, {fps:10, qrbox:{width:280, height:140}}, async codigo => {
+      if(!lector || !/^97[89]/.test(codigo)) return;
+      const actual = lector; lector = null;
+      await actual.stop();
+      $("isbn").value = codigo;
+      buscar(codigo);
+    });
+  }catch(e){ lector = null; $("res").textContent = "No pude abrir la cámara: " + e; }
+};
+</script>
+</body>
+</html>
