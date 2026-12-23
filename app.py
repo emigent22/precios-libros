@@ -186,11 +186,11 @@ def consultar_artemisa(isbn):
 
 # Ediciones Libertador: se lee la lista ORIGINAL (sin aumento) y se aumenta aca.
 # Para actualizar precios, reemplazar libertador.xlsx y reiniciar la app.
-AUMENTO = 440  # por ciento: $2000 pasa a $10800
+MULTIPLICAR_POR = 4.4  # $5500 pasa a $24200
 
 
 def aumentar(precio):
-    return round(precio * (100 + AUMENTO) / 100, 2)
+    return round(precio * MULTIPLICAR_POR, 2)
 
 
 def a_isbn13(valor):
