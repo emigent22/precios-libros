@@ -1,4 +1,5 @@
 import json
+import os
 import re
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
@@ -20,6 +21,14 @@ BUSQUEDAS = {
     "Cúspide": "https://cuspide.com/?s={isbn}&post_type=product",
     "Yenny / El Ateneo": "https://www.yenny-elateneo.com/search/?q={isbn}",
 }
+
+
+# Editorial Artemisa no encuentra por ISBN: se busca por su codigo interno.
+# codigos.json relaciona cada ISBN con uno o mas codigos.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "codigos.json"), encoding="utf-8") as f:
+    CODIGOS = json.load(f)
+ARTEMISA_API = "https://pdv.editorialartemisasa.com.ar/api/store/StoreProducts/products"
+ARTEMISA_TIENDA = "https://editorialartemisasa.com.ar/store"
 
 
 def numero(valor):
@@ -143,6 +152,37 @@ def consultar(nombre, isbn):
     return {**res, "estado": "no encontrado"}
 
 
+def consultar_artemisa(isbn):
+    """Devuelve una lista: un resultado por cada producto de cada codigo."""
+    base = {"sitio": "Editorial Artemisa", "precio": None, "url": ARTEMISA_TIENDA}
+    if isbn not in CODIGOS:
+        return [{**base, "estado": "ISBN sin codigo en el catalogo"}]
+    resultados = []
+    for codigo in CODIGOS[isbn]:
+        etiqueta = f"Editorial Artemisa (código {codigo})"
+        try:
+            r = requests.get(ARTEMISA_API, headers=HEADERS, timeout=12, params={
+                "searchTerm": codigo, "ctegoryCodeFilter": "", "tags": "",
+                "pageSize": 16, "pageNumber": 0, "sortParam": ""})
+            r.raise_for_status()
+            productos = r.json()["productItems"]
+            if not productos:
+                resultados.append({**base, "sitio": etiqueta, "estado": "no encontrado"})
+            for prod in productos:
+                precio = prod.get("price")
+                # Si la web manda un numero se usa tal cual; si manda texto, se convierte
+                if not isinstance(precio, (int, float)):
+                    precio = numero(precio)
+                sitio = f"{etiqueta}: {prod.get('name') or 'sin nombre'}"
+                estado = "ok" if precio and precio > 0 else "sin precio"
+                resultados.append({**base, "sitio": sitio, "estado": estado,
+                                   "precio": precio if estado == "ok" else None})
+        except Exception as e:
+            print(etiqueta, repr(e))
+            resultados.append({**base, "sitio": etiqueta, "estado": "no se pudo consultar"})
+    return resultados
+
+
 @app.route("/")
 def inicio():
     return render_template("index.html")
@@ -153,8 +193,9 @@ def precios(isbn):
     if not re.fullmatch(r"97[89]\d{10}", isbn):
         return jsonify({"error": "El ISBN debe tener 13 números y empezar con 978 o 979"}), 400
     nombres = ["SBS", *BUSQUEDAS]
-    with ThreadPoolExecutor(max_workers=len(nombres)) as ex:
-        todos = list(ex.map(lambda n: consultar(n, isbn), nombres))
+    with ThreadPoolExecutor(max_workers=len(nombres) + 1) as ex:
+        artemisa = ex.submit(consultar_artemisa, isbn)
+        todos = list(ex.map(lambda n: consultar(n, isbn), nombres)) + artemisa.result()
     con_precio = sorted((r for r in todos if r["estado"] == "ok"), key=lambda r: r["precio"])
     for r in con_precio:
         r["diferencia"] = round(r["precio"] - con_precio[0]["precio"], 2)
