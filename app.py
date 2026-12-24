@@ -21,6 +21,7 @@ BUSQUEDAS = {
     "Casassa y Lorenzo": "https://www.casassaylorenzo.com/resultados.aspx?c={isbn}&por=pal",
     "Cúspide": "https://cuspide.com/?s={isbn}&post_type=product",
     "Yenny / El Ateneo": "https://www.yenny-elateneo.com/search/?q={isbn}",
+    "Buscalibre": "https://www.buscalibre.com.ar/libros/search?q={isbn}",
 }
 
 
@@ -119,6 +120,24 @@ def buscar_generico(plantilla, isbn):
     return None, False, url
 
 
+def buscar_buscalibre(isbn):
+    """Solo acepta la ficha cuya direccion tiene el ISBN: .../libro-nombre/ISBN/p/numero"""
+    url = BUSQUEDAS["Buscalibre"].format(isbn=isbn)
+    r = requests.get(url, headers=HEADERS, timeout=12)
+    r.raise_for_status()
+    ficha, html = r.url, r.text
+    if f"/{isbn}/p/" not in ficha:
+        soup = BeautifulSoup(html, "html.parser")
+        links = [urljoin(r.url, a["href"]) for a in soup.find_all("a", href=True)]
+        ficha = next((x for x in links if f"/{isbn}/p/" in x
+                      and urlparse(x).netloc == "www.buscalibre.com.ar"), None)
+        if not ficha:
+            return None, False, url
+        html = bajar(ficha)
+    precio, stock = leer_producto(html)
+    return precio, stock, ficha
+
+
 def buscar_sbs(isbn):
     """SBS usa la plataforma VTEX, que suele tener un buscador que devuelve datos."""
     base = "https://www.sbs.com.ar/api/catalog_system/pub/products/search"
@@ -140,6 +159,8 @@ def consultar(nombre, isbn):
     try:
         if nombre == "SBS":
             precio, stock, url = buscar_sbs(isbn)
+        elif nombre == "Buscalibre":
+            precio, stock, url = buscar_buscalibre(isbn)
         else:
             precio, stock, url = buscar_generico(BUSQUEDAS[nombre], isbn)
     except Exception as e:

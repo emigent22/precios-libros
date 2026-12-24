@@ -34,11 +34,13 @@ a{color:var(--acento)}
   <button id="instalarNo">Ahora no</button>
 </div>
 <button id="btn">Escanear con la cámara</button>
+<div id="aviso"></div>
 <div id="lector"></div>
 <input id="isbn" inputmode="numeric" placeholder="o escribí el ISBN">
 <button id="buscar">Buscar</button>
 <div id="res"></div>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/html5-qrcode/2.3.8/html5-qrcode.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.1/tesseract.min.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const pesos = n => n.toLocaleString("es-AR", {style:"currency", currency:"ARS"});
@@ -68,18 +70,89 @@ async function buscar(isbn){
 
 $("buscar").onclick = () => buscar($("isbn").value.replace(/\D/g, ""));
 
+// La camara lee primero los NUMEROS impresos. Si en 12 segundos no puede,
+// usa el CODIGO DE BARRAS.
+const SEGUNDOS_NUMEROS = 12;
+let ocr = null;
+
+// El ultimo digito de un ISBN se calcula con los otros 12: asi se descartan lecturas malas
+function isbnValido(n){
+  return /^97[89]\d{10}$/.test(n) &&
+    [...n].reduce((suma, d, i) => suma + d * (i % 2 ? 3 : 1), 0) % 10 === 0;
+}
+
+function isbnEnTexto(texto){
+  for(const linea of texto.split("\n")){
+    const n = linea.replace(/[^0-9]/g, "");
+    for(let i = 0; i + 13 <= n.length; i++)
+      if(isbnValido(n.slice(i, i + 13))) return n.slice(i, i + 13);
+  }
+  return null;
+}
+
+function prepararOCR(){
+  if(!ocr) ocr = (async () => {
+    const w = await Tesseract.createWorker("eng");
+    await w.setParameters({tessedit_char_whitelist:"0123456789- ISBN", tessedit_pageseg_mode:"11"});
+    return w;
+  })().catch(e => { ocr = null; throw e; });
+  return ocr;
+}
+
+// Recorta el centro de lo que ve la camara
+function foto(){
+  const v = document.querySelector("#lector video");
+  if(!v || !v.videoWidth) return null;
+  const c = document.createElement("canvas");
+  const w = v.videoWidth * .9, h = v.videoHeight * .6;
+  c.width = 1200; c.height = Math.round(1200 * h / w);
+  const g = c.getContext("2d");
+  g.filter = "grayscale(1) contrast(1.4)";
+  g.drawImage(v, (v.videoWidth - w) / 2, (v.videoHeight - h) / 2, w, h, 0, 0, c.width, c.height);
+  return c;
+}
+
+async function terminar(codigo){
+  if(!lector) return;
+  const actual = lector; lector = null;
+  $("aviso").textContent = "";
+  await actual.stop();
+  $("isbn").value = codigo;
+  buscar(codigo);
+}
+
+async function leerNumeros(actual, limite){
+  const veces = {};
+  try{
+    const w = await Promise.race([prepararOCR(),
+      new Promise((_, no) => setTimeout(no, limite - Date.now()))]);
+    while(lector === actual && Date.now() < limite){
+      const imagen = foto();
+      if(imagen){
+        const n = isbnEnTexto((await w.recognize(imagen)).data.text);
+        // Tiene que leer dos veces el mismo numero para aceptarlo
+        if(n && lector === actual && (veces[n] = (veces[n] || 0) + 1) === 2) return terminar(n);
+      }
+      await new Promise(ok => setTimeout(ok, 200));
+    }
+  }catch(e){ console.warn("No se pudieron leer los numeros", e); }
+}
+
 $("btn").onclick = async () => {
   if(lector) return;
+  let porBarras = false;
   try{
-    lector = new Html5Qrcode("lector", {formatsToSupport:[Html5QrcodeSupportedFormats.EAN_13]});
-    await lector.start({facingMode:"environment"}, {fps:10, qrbox:{width:280, height:140}}, async codigo => {
-      if(!lector || !/^97[89]/.test(codigo)) return;
-      const actual = lector; lector = null;
-      await actual.stop();
-      $("isbn").value = codigo;
-      buscar(codigo);
+    const actual = lector = new Html5Qrcode("lector", {formatsToSupport:[Html5QrcodeSupportedFormats.EAN_13]});
+    await actual.start({facingMode:"environment"}, {fps:10, qrbox:{width:280, height:140}}, codigo => {
+      if(porBarras && lector === actual && isbnValido(codigo)) terminar(codigo);
     });
-  }catch(e){ lector = null; $("res").textContent = "No pude abrir la cámara: " + e; }
+    $("aviso").textContent = "Leyendo los números del ISBN…";
+    await leerNumeros(actual, Date.now() + SEGUNDOS_NUMEROS * 1000);
+    if(lector === actual){
+      porBarras = true;
+      $("aviso").textContent = "Ahora apuntá al código de barras.";
+    }
+  }catch(e){ lector = null; $("aviso").textContent = ""; $("res").textContent = "No pude abrir la cámara: " + e; }
 };
 
 // Invitacion a instalar: se muestra solo en la primera visita
