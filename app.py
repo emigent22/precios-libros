@@ -125,6 +125,10 @@ HEADERS_BUSCALIBRE = {**HEADERS, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Wi
                       "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"}
 
 
+class Bloqueado(Exception):
+    """El sitio no entrega la pagina a consultas automaticas."""
+
+
 def precio_nuevo_buscalibre(html):
     """Devuelve (precio, hay_stock) SOLO de las ofertas de libro nuevo."""
     soup = BeautifulSoup(html, "html.parser")
@@ -160,6 +164,8 @@ def buscar_buscalibre(isbn):
     url = BUSQUEDAS["Buscalibre"].format(isbn=isbn)
     r = requests.get(url, headers=HEADERS_BUSCALIBRE, timeout=12)
     r.raise_for_status()
+    if r.status_code == 202 or not r.text:
+        raise Bloqueado()
     ficha, html = r.url, r.text
     if f"/{isbn}/p/" not in ficha:
         soup = BeautifulSoup(html, "html.parser")
@@ -203,6 +209,8 @@ def consultar(nombre, isbn):
             precio, stock, url = buscar_buscalibre(isbn)
         else:
             precio, stock, url = buscar_generico(BUSQUEDAS[nombre], isbn)
+    except Bloqueado:
+        return {**res, "estado": "no permite la consulta automática. Tocá «Ver en el sitio»"}
     except Exception as e:
         print(nombre, repr(e))
         return {**res, "estado": "no se pudo consultar"}
@@ -302,24 +310,6 @@ def consultar_libertador(isbn):
         resultados.append(res)
     return resultados or [{"sitio": "Ediciones Libertador", "precio": None,
                            "url": None, "estado": "no está en la lista"}]
-
-
-@app.route("/diagnostico/<isbn>")
-def diagnostico(isbn):
-    """Muestra que recibe la app de Buscalibre. Sirve para encontrar fallas."""
-    if not re.fullmatch(r"97[89]\d{10}", isbn):
-        return jsonify({"error": "ISBN invalido"}), 400
-    try:
-        r = requests.get(BUSQUEDAS["Buscalibre"].format(isbn=isbn),
-                         headers=HEADERS_BUSCALIBRE, timeout=12)
-    except Exception as e:
-        return jsonify({"version": 5, "error": repr(e)})
-    titulo = BeautifulSoup(r.text, "html.parser").title
-    precio, stock = precio_nuevo_buscalibre(r.text)
-    return jsonify({"version": 5, "codigo_http": r.status_code, "direccion_final": r.url,
-                    "titulo": titulo.get_text().strip() if titulo else None,
-                    "caracteres": len(r.text), "tiene_libro_nuevo": "Libro Nuevo" in r.text,
-                    "precio_leido": precio, "hay_stock": stock})
 
 
 @app.route("/sw.js")
