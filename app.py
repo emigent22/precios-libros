@@ -124,6 +124,14 @@ def precio_nuevo_buscalibre(html):
     """Devuelve (precio, hay_stock) SOLO de las ofertas de libro nuevo."""
     soup = BeautifulSoup(html, "html.parser")
     precios, agotado = [], False
+    # Primero el precio visible: <strong class="precio"> del bloque "Libro Nuevo"
+    for titulo in soup.find_all("strong", class_="tituloProducto"):
+        if "Libro Nuevo" in titulo.get_text():
+            etiqueta = titulo.parent.find("strong", class_="precio")
+            precio = numero(etiqueta.get_text()) if etiqueta else None
+            if precio:
+                return precio, True
+    # Si no esta, los datos estructurados de la pagina
     for tag in soup.find_all("script", type="application/ld+json"):
         try:
             data = json.loads(tag.string or "", strict=False)
@@ -153,6 +161,9 @@ def buscar_buscalibre(isbn):
         links = [urljoin(r.url, a["href"]) for a in soup.find_all("a", href=True)]
         ficha = next((x for x in links if f"/{isbn}/p/" in x
                       and urlparse(x).netloc == "www.buscalibre.com.ar"), None)
+        if not ficha:
+            m = re.search(rf"/libro-[a-z0-9-]+/{isbn}/p/\d+", html.replace("\\/", "/"))
+            ficha = urljoin("https://www.buscalibre.com.ar", m[0]) if m else None
         if not ficha:
             return None, False, url
         html = bajar(ficha)
