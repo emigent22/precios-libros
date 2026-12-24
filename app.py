@@ -120,6 +120,11 @@ def buscar_generico(plantilla, isbn):
     return None, False, url
 
 
+# Se pide la version de computadora de Buscalibre, que es la que se uso para probar la lectura
+HEADERS_BUSCALIBRE = {**HEADERS, "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                      "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120 Safari/537.36"}
+
+
 def precio_nuevo_buscalibre(html):
     """Devuelve (precio, hay_stock) SOLO de las ofertas de libro nuevo."""
     soup = BeautifulSoup(html, "html.parser")
@@ -153,7 +158,7 @@ def precio_nuevo_buscalibre(html):
 def buscar_buscalibre(isbn):
     """Solo acepta la ficha cuya direccion tiene el ISBN: .../libro-nombre/ISBN/p/numero"""
     url = BUSQUEDAS["Buscalibre"].format(isbn=isbn)
-    r = requests.get(url, headers=HEADERS, timeout=12)
+    r = requests.get(url, headers=HEADERS_BUSCALIBRE, timeout=12)
     r.raise_for_status()
     ficha, html = r.url, r.text
     if f"/{isbn}/p/" not in ficha:
@@ -166,7 +171,9 @@ def buscar_buscalibre(isbn):
             ficha = urljoin("https://www.buscalibre.com.ar", m[0]) if m else None
         if not ficha:
             return None, False, url
-        html = bajar(ficha)
+        r = requests.get(ficha, headers=HEADERS_BUSCALIBRE, timeout=12)
+        r.raise_for_status()
+        html = r.text
     precio, stock = precio_nuevo_buscalibre(html)
     return precio, stock, ficha
 
@@ -295,6 +302,24 @@ def consultar_libertador(isbn):
         resultados.append(res)
     return resultados or [{"sitio": "Ediciones Libertador", "precio": None,
                            "url": None, "estado": "no está en la lista"}]
+
+
+@app.route("/diagnostico/<isbn>")
+def diagnostico(isbn):
+    """Muestra que recibe la app de Buscalibre. Sirve para encontrar fallas."""
+    if not re.fullmatch(r"97[89]\d{10}", isbn):
+        return jsonify({"error": "ISBN invalido"}), 400
+    try:
+        r = requests.get(BUSQUEDAS["Buscalibre"].format(isbn=isbn),
+                         headers=HEADERS_BUSCALIBRE, timeout=12)
+    except Exception as e:
+        return jsonify({"version": 5, "error": repr(e)})
+    titulo = BeautifulSoup(r.text, "html.parser").title
+    precio, stock = precio_nuevo_buscalibre(r.text)
+    return jsonify({"version": 5, "codigo_http": r.status_code, "direccion_final": r.url,
+                    "titulo": titulo.get_text().strip() if titulo else None,
+                    "caracteres": len(r.text), "tiene_libro_nuevo": "Libro Nuevo" in r.text,
+                    "precio_leido": precio, "hay_stock": stock})
 
 
 @app.route("/sw.js")
