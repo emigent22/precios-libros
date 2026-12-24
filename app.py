@@ -21,7 +21,7 @@ BUSQUEDAS = {
     "Casassa y Lorenzo": "https://www.casassaylorenzo.com/resultados.aspx?c={isbn}&por=pal",
     "Cúspide": "https://cuspide.com/?s={isbn}&post_type=product",
     "Yenny / El Ateneo": "https://www.yenny-elateneo.com/search/?q={isbn}",
-    "Buscalibre": "https://www.buscalibre.com.ar/libros/search?q={isbn}",
+    "Buscalibre": "https://www.buscalibre.com.ar/libros/search/?q={isbn}",
 }
 
 
@@ -120,6 +120,28 @@ def buscar_generico(plantilla, isbn):
     return None, False, url
 
 
+def precio_nuevo_buscalibre(html):
+    """Devuelve (precio, hay_stock) SOLO de las ofertas de libro nuevo."""
+    soup = BeautifulSoup(html, "html.parser")
+    precios, agotado = [], False
+    for tag in soup.find_all("script", type="application/ld+json"):
+        try:
+            data = json.loads(tag.string or "", strict=False)
+        except ValueError:
+            continue
+        for o in ofertas_de(data):
+            if not str(o.get("itemCondition", "")).endswith("NewCondition"):
+                continue
+            precio = numero(o.get("price"))
+            if precio and "OutOfStock" in str(o.get("availability")):
+                agotado = True
+            elif precio:
+                precios.append(precio)
+    if precios:
+        return min(precios), True
+    return None, not agotado
+
+
 def buscar_buscalibre(isbn):
     """Solo acepta la ficha cuya direccion tiene el ISBN: .../libro-nombre/ISBN/p/numero"""
     url = BUSQUEDAS["Buscalibre"].format(isbn=isbn)
@@ -134,7 +156,7 @@ def buscar_buscalibre(isbn):
         if not ficha:
             return None, False, url
         html = bajar(ficha)
-    precio, stock = leer_producto(html)
+    precio, stock = precio_nuevo_buscalibre(html)
     return precio, stock, ficha
 
 
